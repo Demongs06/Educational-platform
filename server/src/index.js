@@ -89,10 +89,17 @@ function handleError(err, res) {
   console.error(err);
   return res.status(500).json({ message: "Server error. Please try again." });
 }
-app.get("/api/health", (req, res) => res.json({
-  status: "ok",
-  database: mongoose.connection.readyState === 1 ? "connected" : "not_configured"
-}));
+app.get("/api/health", async (req, res) => {
+  try {
+    if (mongoose.connection.readyState !== 1 || !mongoose.connection.db) {
+      return res.status(503).json({ status: "unavailable", database: "disconnected" });
+    }
+    await mongoose.connection.db.admin().ping();
+    return res.json({ status: "ok", database: "connected" });
+  } catch {
+    return res.status(503).json({ status: "unavailable", database: "disconnected" });
+  }
+});
 
 const visitorLimiter = rateLimit({ windowMs: 60 * 1000, limit: 30, standardHeaders: true, legacyHeaders: false });
 app.post("/api/analytics/visit", visitorLimiter, async (req, res) => {
