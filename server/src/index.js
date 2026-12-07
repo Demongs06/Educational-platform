@@ -30,7 +30,8 @@ const userSchema = new mongoose.Schema({
   name: { type: String, required: true, trim: true, maxlength: 80 },
   email: { type: String, required: true, unique: true, lowercase: true, trim: true, maxlength: 254 },
   password: { type: String, required: true, select: false },
-  role: { type: String, enum: ["student", "admin"], default: "student" }
+  role: { type: String, enum: ["student", "admin"], default: "student" },
+  tokenVersion: { type: Number, default: 0 }
 }, { timestamps: true });
 userSchema.index({ role: 1 }, { unique: true, partialFilterExpression: { role: "admin" } });
 const courseSchema = new mongoose.Schema({
@@ -63,7 +64,7 @@ const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 20, standardHea
 const cookieOptions = { httpOnly: true, secure: NODE_ENV === "production", sameSite: NODE_ENV === "production" ? "none" : "lax", path: "/", maxAge: 7 * 24 * 60 * 60 * 1000 };
 function issueSession(res, user) {
   if (!JWT_SECRET) throw new Error("JWT_SECRET is not configured");
-  const token = jwt.sign({ sub: user._id.toString(), role: user.role }, JWT_SECRET, { expiresIn: "7d" });
+  const token = jwt.sign({ sub: user._id.toString(), role: user.role, ver: user.tokenVersion || 0 }, JWT_SECRET, { expiresIn: "7d", algorithm: "HS256", issuer: "learnhub-api", audience: "learnhub-web" });
   res.cookie("learnhub_session", token, cookieOptions);
 }
 function safeUser(user) { return { id: user._id, name: user.name, email: user.email, role: user.role }; }
@@ -71,9 +72,9 @@ async function requireAuth(req, res, next) {
   try {
     const token = req.cookies.learnhub_session;
     if (!token) return res.status(401).json({ message: "Please log in to continue." });
-    const payload = jwt.verify(token, JWT_SECRET);
+    const payload = jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"], issuer: "learnhub-api", audience: "learnhub-web" });
     const user = await User.findById(payload.sub);
-    if (!user) return res.status(401).json({ message: "Session is no longer valid." });
+    if (!user || payload.ver !== (user.tokenVersion || 0)) return res.status(401).json({ message: "Session is no longer valid." });
     req.user = user;
     next();
   } catch { res.status(401).json({ message: "Your session has expired. Please log in again." }); }
@@ -150,7 +151,11 @@ app.post("/api/auth/login", authLimiter, async (req, res) => {
   } catch (err) { handleError(err, res); }
 });
 app.get("/api/auth/me", requireAuth, (req, res) => res.json({ user: safeUser(req.user) }));
-app.post("/api/auth/logout", (req, res) => { res.clearCookie("learnhub_session", { ...cookieOptions, maxAge: undefined }); res.json({ message: "Logged out." }); });
+app.post("/api/auth/logout", requireAuth, async (req, res) => {
+  await User.updateOne({ _id: req.user._id }, { $inc: { tokenVersion: 1 } });
+  res.clearCookie("learnhub_session", { ...cookieOptions, maxAge: undefined });
+  res.json({ message: "Logged out." });
+});
 
 app.get("/api/admin/stats", requireAuth, requireAdmin, async (req, res) => {
   try {
